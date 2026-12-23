@@ -1,0 +1,116 @@
+{
+  // Development on Linux with rootless podman, CPU only.
+  // VS Code setting required on the host: "dev.containers.dockerPath": "podman"
+  //
+  // Project-independent: everything specific lives in Dockerfile, post-create.sh,
+  // pyproject.toml and .vscode/settings.json. Copy this file as it is.
+  "name": "${localWorkspaceFolderBasename}",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  // Runs on the host before the container is created: bind-mount sources must exist,
+  // otherwise podman silently creates directories in their place
+  // "python" is the fallback for Windows
+  "initializeCommand": "python3 .devcontainer/initialize.py || python .devcontainer/initialize.py",
+  "runArgs": [
+    // Rootless podman: map the host user to 'vscode' (uid 1000) so bind-mounted files keep their owner
+    "--userns=keep-id:uid=1000,gid=1000",
+    // No privilege escalation inside the container (disables sudo; system packages belong in the Dockerfile)
+    "--security-opt=no-new-privileges",
+    // Unmask /proc so bubblewrap can mount a fresh procfs: required for the Claude Code
+    // Bash sandbox ("bwrap: Can't mount proc"). Only /proc, so /sys/firmware and friends
+    // stay masked. Rootless, so /proc/sys etc. remain unwritable for the host user anyway.
+    "--security-opt=unmask=/proc/*",
+    // Share the host's network: services on the host (Ollama on localhost:11434) are
+    // reachable as localhost, without port forwarding. Also exposes every other
+    // host-local service to the container.
+    "--network=host",
+    // Default /dev/shm is 64 MB: too small for Chromium (Playwright), which then hangs or crashes
+    "--shm-size=1g"
+  ],
+  // Reaps zombie processes of subprocess-spawning tools
+  "init": true,
+  // Node LTS for JS-based tooling (e.g. Claude Code CLI, MCP servers)
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "lts"
+    }
+  },
+  // Match uid 1000 from --userns=keep-id; disable VS Code UID rewriting since Podman handles mapping
+  "containerUser": "vscode",
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": false,
+  "mounts": [
+    // Protect the container config: it controls code that runs on the host
+    "source=${localWorkspaceFolder}/.devcontainer,target=${containerWorkspaceFolder}/.devcontainer,type=bind,readonly",
+
+    // Caches: shared between containers, but not with the host
+    "source=devcontainer-pip,target=/home/vscode/.cache/pip,type=volume",
+    "source=devcontainer-pypoetry,target=/home/vscode/.cache/pypoetry,type=volume",
+    "source=devcontainer-npm,target=/home/vscode/.npm,type=volume",
+    "source=devcontainer-hf-hub,target=/home/vscode/.cache/huggingface/hub,type=volume",
+    "source=devcontainer-torch,target=/home/vscode/.cache/torch,type=volume",
+
+    // Playwright browser binaries (playwright install chromium). Container-local: "playwright
+    // install" deletes browsers of installations it cannot see, so a directory shared with the
+    // host or other containers makes the projects remove each other's browsers
+    "source=devcontainer-playwright-${devcontainerId},target=/home/vscode/.cache/ms-playwright,type=volume",
+
+    // Container-local, not shared with the host: hook envs contain absolute
+    // interpreter paths and are not portable between host and container
+    "source=devcontainer-precommit-${devcontainerId},target=/home/vscode/.cache/pre-commit,type=volume",
+
+    // Claude Code config, one volume per project
+    "source=devcontainer-claude-${devcontainerId},target=/home/vscode/.claude-container,type=volume",
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.claude/CLAUDE.md,target=/home/vscode/.claude-container/CLAUDE.md,type=bind,readonly",
+    // Share only the user GEMINI.md, read-only (overlaid onto the volume above)
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.gemini/GEMINI.md,target=/home/vscode/.gemini/GEMINI.md,type=bind,readonly",
+
+    // Persist Antigravity / Gemini session tokens and MCP configs across container rebuilds
+    "source=antigravity-config,target=/home/vscode/.gemini,type=volume",
+    // Persist Antigravity XDG app config/state across container rebuilds
+    "source=antigravity-xdg,target=/home/vscode/.config/antigravity,type=volume"
+  ],
+  // Container-only Claude Code config dir on a per-project volume (separate
+  // login and settings from the host)
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude-container"
+  },
+  // Installation steps.
+  "postCreateCommand": "./.devcontainer/post-create.sh",
+  // Extensions start only after the dependencies are installed, so the Python extension
+  // finds a complete environment
+  "waitFor": "postCreateCommand",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "tamasfe.even-better-toml",
+        "anthropic.claude-code",
+        "VizzleTF.geminicommit",
+        "Google.google-antigravity"
+      ],
+      // Project-specific settings (search/watcher excludes, test paths) belong in
+      // .vscode/settings.json in the repository
+      "settings": {
+        // The workspace also contains the host's ./.venv; pin the container interpreter
+        "python.defaultInterpreterPath": "/opt/venv/bin/python",
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+          }
+        },
+        "notebook.formatOnSave.enabled": true,
+        "files.watcherExclude": {
+          "**/.venv/**": true
+        },
+        "search.exclude": {
+          "**/.venv": true
+        }
+      }
+    }
+  }
+}

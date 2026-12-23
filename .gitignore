@@ -1,0 +1,4 @@
+# Ignore leftover local runtime dir from older host-mounted setups (now a named volume)
+.claude-container/
+# Ignore generated repomix context dumps
+repomix*.xml
